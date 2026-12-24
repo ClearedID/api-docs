@@ -308,35 +308,53 @@ Retrieve paginated list of identity verification results.
   ```
 
 **Success Response** (200):
+
+Merchant credentials receive a condensed record. Operations credentials keep the richer list payload, including account, contact, and device fields.
+
 ```json
 {
   "records": [
     {
       "_id": "507f1f77bcf86cd799439011",
+      "userId": "507f1f77bcf86cd799439012",
       "name": "John Smith",
+      "dateOfBirth": "1990-05-15",
+      "taxNumber": "123456789",
+      "taxNumberVerified": true,
       "status": "cleared",
-      "documentNumber": "A1234567",
-      "uniqueIdNumber": "123-456-789",
       "documentType": "passport",
-      "createdAt": "2025-10-15T10:00:00Z",
-      "media": [
-        {
-          "label": "Thumbnail",
-          "url": "https://files.example.com/...",
-          "type": "image"
-        }
-      ],
-      "meta": {
-        "accountNumber": "ACC-12345",
-        "phoneNumber": "+1876xxxxxxx",
-        "emailAddress": "john@example.com",
-        "deviceInfo": {
-          "platform": "iOS",
-          "browser": "Safari",
-          "device": "iPhone 14"
+      "documentNumber": "A1234567",
+      "issuerCode": "JM",
+      "personalInfo": {
+        "biography": {
+          "firstName": "John",
+          "middleName": null,
+          "lastName": "Smith",
+          "dateOfBirth": "1990-05-15"
         },
-        "channel": "mobile"
-      }
+        "address": {
+          "line1": "123 Main Street",
+          "line2": null,
+          "town": "Kingston",
+          "parish": "Kingston"
+        }
+      },
+      "documentInfo": {
+        "issuer": "PICA",
+        "issuerCode": "JM",
+        "countryOfIssue": "Jamaica",
+        "idNumber": "A1234567",
+        "controlNumber": null,
+        "issueDate": "2020-01-15",
+        "expirationDate": "2030-01-15",
+        "firstIssueDate": null
+      },
+      "createdAt": "2025-10-15T10:00:00Z",
+      "submittedAt": "2025-10-15T10:05:00Z",
+      "clearedAt": "2025-10-16T12:00:00Z",
+      "rejectedAt": null,
+      "rejectionReason": null,
+      "clientReleaseStatus": null
     }
   ],
   "columns": [
@@ -400,10 +418,12 @@ Retrieve paginated list of identity verification results.
 
 **Notes**:
 - Requires `view_identity_verification_reports_list` privilege
+- Merchant records include top-level `taxNumber` and `dateOfBirth`. `taxNumber` is the stored Tax #, not the passport or voter ID number
 - Additional fields (account number, contact info, device info) appear when the credential includes the required privileges
 - Results can be filtered by customer ID, user ID, or temporary user code
 - Supports keyword search across name, document number, and email
 - Deleted records show masked information
+- Withheld records omit identity details and include `clientReleaseStatus: "withheld"`
 
 ---
 
