@@ -43,7 +43,7 @@ If you load **Cleared-hosted** verification pages inside a **native mobile WebVi
 
 | Document | Description |
 |----------|-------------|
-| **[Mobile WebView: file upload, camera, and identity flows](./integrations/mobile-webview-verification.md)** | Flutter + `webview_flutter`: `<input type="file">`, camera capture, PDF, mic, and `navigator.geolocation` |
+| **[Mobile WebView: file upload, camera, and identity flows](./integrations/mobile-webview-verification.md)** | Flutter, Swift (WKWebView), and React Native: file input, camera capture, PDF, `getUserMedia`, and `navigator.geolocation` |
 
 ---
 
@@ -323,7 +323,7 @@ api-docs/
 ├── onboarding-pages.md                   # Onboarding workflows
 │
 ├── integrations/
-│   └── mobile-webview-verification.md    # Mobile WebView: files, camera, geo
+│   └── mobile-webview-verification.md    # Mobile WebView: Flutter, Swift, React Native
 │
 ├── identity/
 │   ├── identity-api.md                   # Identity service overview
