@@ -1,10 +1,10 @@
 # Mobile WebView: file upload, camera, and identity flows
 
-Configure an embedded **WebView** in your mobile app so customers can complete **Cleared-hosted** identity and address verification. This guide covers **Flutter** + **`webview_flutter`** (and the Android WebView contract those pages rely on). It is not a REST endpoint reference — see the other guides in this docs set for HTTP APIs.
+Configure an embedded **WebView** in your mobile app so customers can complete **Cleared-hosted** identity and address verification. This guide covers **Flutter** (`webview_flutter`), **native iOS** (**Swift** / **Xcode**, **WKWebView**), and **React Native** (`react-native-webview`), plus the Android WebView contract those pages rely on. It is not a REST endpoint reference — see the other guides in this docs set for HTTP APIs.
 
-**Audience:** Engineers embedding Cleared-hosted identity or onboarding pages in a Flutter app. Other native stacks are noted only where the Android WebView contract differs.
+**Audience:** Engineers embedding Cleared-hosted identity or onboarding pages in a mobile app on **Flutter**, **Swift (UIKit or SwiftUI)**, or **React Native** (iOS and Android).
 
-**What you implement:** file chooser / camera bridge for `<input type="file">` and `capture`, MIME filters, optional `getUserMedia`, and the three permission layers (manifest / Info.plist, OS runtime, WebView callbacks — [§5](#5-permissions-what-must-be-entitled-for-the-webview)). Flutter hooks use `webview_flutter_android`. Copy-paste Dart is in [§7](#7-flutter-implementation-guide); the QA checklist is [§12](#12-qa-checklist).
+**What you implement:** file chooser / camera bridge for `<input type="file">` and `capture` (chiefly on Android), MIME filters, in-page camera and microphone via `getUserMedia`, geolocation where the hosted flow needs it, and the three permission layers (manifest / Info.plist, OS runtime, WebView callbacks — [§5](#5-permissions-what-must-be-entitled-for-the-webview)). Restrict WebView permission grants to the **hosted origin** your Cleared integration agreement defines ([§5.5](#55-restrict-grants-to-the-hosted-origin)). Stack-specific copy-paste code is in [§7](#7-flutter-implementation-guide) (Flutter), [§8](#8-swift--xcode-implementation-guide) (Swift), and [§9](#9-react-native-implementation-guide) (React Native). The QA checklist is [§14](#14-qa-checklist).
 
 ---
 
@@ -17,12 +17,14 @@ Configure an embedded **WebView** in your mobile app so customers can complete *
 5. [Permissions (entitling the WebView)](#5-permissions-what-must-be-entitled-for-the-webview)
 6. [Android manifest and package visibility](#6-android-manifest-and-package-visibility)
 7. [Flutter implementation guide](#7-flutter-implementation-guide)
-8. [Flutter vs other stacks (why Kotlin is not the focus here)](#8-flutter-vs-other-stacks-why-kotlin-is-not-the-focus-here)
-9. [iOS notes](#9-ios-notes)
-10. [Hosted page behaviour (summary)](#10-hosted-page-behaviour-summary)
-11. [Troubleshooting](#11-troubleshooting)
-12. [QA checklist](#12-qa-checklist)
-13. [Security and privacy notes](#13-security-and-privacy-notes)
+8. [Swift / Xcode implementation guide](#8-swift--xcode-implementation-guide)
+9. [React Native implementation guide](#9-react-native-implementation-guide)
+10. [Integration paths across stacks](#10-integration-paths-across-stacks)
+11. [iOS notes](#11-ios-notes)
+12. [Hosted page behaviour (summary)](#12-hosted-page-behaviour-summary)
+13. [Troubleshooting](#13-troubleshooting)
+14. [QA checklist](#14-qa-checklist)
+15. [Security and privacy notes](#15-security-and-privacy-notes)
 
 ---
 
@@ -131,17 +133,16 @@ The WebView does **not** inherit camera, microphone, location, or storage by its
 
 After declarations, the user must still **grant at runtime** (Flutter: **`permission_handler`** or your own flow). Request **before** you open the camera app or before the page expects **`getUserMedia`** to succeed.
 
-### 5.3 Layer 3 — WebView / Chromium second gate (Flutter)
+### 5.3 Layer 3 — WebView / engine second gate
 
-Even with OS permission granted, Chromium may **block the page** until the **host app** answers WebView callbacks:
+Even with OS permission granted, the embedded browser may **block the page** until the **host app** answers WebView callbacks. On every stack, treat Layer 3 as **entitling the WebView for that origin**, not only entitling the host app in the abstract. Only grant when the request matches your **allowed hosted host** ([§5.5](#55-restrict-grants-to-the-hosted-origin)).
 
-| Web need | Flutter (`webview_flutter_android`) |
-|----------|-------------------------------------|
-| In-page camera / mic (`getUserMedia`) | **`WebViewController.fromPlatformCreationParams(..., onPermissionRequest: …)`** — request OS permission if needed, then **`await request.grant()`** (or deny). Skipping **`grant()`** leaves the page without a stream. |
-| Page geolocation | **`AndroidWebViewController.setGeolocationPermissionsPromptCallbacks`** — request **`Permission.locationWhenInUse`**, then return **`GeolocationPermissionsResponse(allow: true, …)`**. Without this, **`navigator.geolocation`** fails in WebView even if manifest + OS location are OK. |
-| File / camera picker | **`setOnShowFileSelector`** (see [§3](#3-android-required-native-behaviour), [§7](#7-flutter-implementation-guide)). |
-
-Treat **Layer 3** as **entitling the WebView process** to use the capability for that **origin**, not only entitling the Flutter app in the abstract.
+| Web need | Flutter (`webview_flutter_android`) | Swift (`WKWebView`, iOS) | React Native (`react-native-webview` **17.x**, see [§9](#9-react-native-implementation-guide)) |
+|----------|--------------------------------------|---------------------------|-----------------------------------------------------------------------------------------------|
+| In-page camera / mic (`getUserMedia`) | **`onPermissionRequest`** on **`WebViewController.fromPlatformCreationParams`** — request OS permission, then **`await request.grant()`** (or deny). | **`webView(_:requestMediaCapturePermissionFor:initiatedByFrame:type:decisionHandler:)`** (**iOS 15+**). Deny when the security origin host ≠ allowed hosted host. | **Android:** handled in **`RNCWebChromeClient.onPermissionRequest`** (camera / microphone runtime prompts, then **`request.grant()`**). **iOS:** **`mediaCapturePermissionGrantType`** (e.g. **`grantIfSameHostElsePrompt`**, **iOS 15+**). |
+| Page geolocation | **`setGeolocationPermissionsPromptCallbacks`** + **`setGeolocationEnabled(true)`** — request location, then **`GeolocationPermissionsResponse(allow: true, …)`** only for the expected origin. | **`NSLocationWhenInUseUsageDescription`** + user grant; WebKit prompts when the page calls **`navigator.geolocation`**. Optionally prefetch with **`CLLocationManager`** before the step. | **Android:** set **`geolocationEnabled={true}`** (default **`false`**); library implements **`onGeolocationPermissionsShowPrompt`** and runtime location requests. **iOS:** Info.plist location usage string + user grant (no `geolocationEnabled` prop). |
+| File / camera picker | **`setOnShowFileSelector`** ([§3](#3-android-required-native-behaviour), [§7](#7-flutter-implementation-guide)). | **WKWebView** presents system UI for **`<input type="file">`** without a custom bridge on typical iOS builds; still require Info.plist usage strings. | **Android:** built-in **`onShowFileChooser`** (**`RNCWebViewModule`**) — camera / gallery / capture; manifest + **`<queries>`** still required. **iOS:** WKWebView system UI; Info.plist usage strings. **No** public prop to replace the Android file chooser — use a custom native WebView only if you outgrow the default picker. |
+| Navigation | Restrict loads to HTTPS on your allowed host (Flutter: **`NavigationDelegate`**, **`onNavigationRequest`**). | **`WKNavigationDelegate`** — cancel non-HTTPS or wrong host ([§8](#8-swift--xcode-implementation-guide)). | **`onShouldStartLoadWithRequest`** + **`originWhitelist`** ([§9](#9-react-native-implementation-guide)). |
 
 ### 5.4 Quick reference — Android runtime `permission_handler` targets
 
@@ -152,7 +153,22 @@ Treat **Layer 3** as **entitling the WebView process** to use the capability for
 | `Permission.photos` / storage reads | Gallery / file pickers (platform-specific APIs) |
 | `Permission.locationWhenInUse` | Geolocation in WebView (with §5.3 callback) |
 
-See [§6](#6-android-manifest-and-package-visibility) for manifest examples and [§7.6](#76-integration-checklist) for the Flutter wiring checklist.
+See [§6](#6-android-manifest-and-package-visibility) for manifest examples and the per-stack checklists in [§7.6](#76-integration-checklist), [§8.5](#85-integration-checklist), and [§9.6](#96-integration-checklist).
+
+### 5.5 Restrict grants to the hosted origin
+
+Your Cleared integration agreement defines the **HTTPS host** (and environments) for hosted verification. Use that hostname as an allow-list everywhere you approve WebView capabilities:
+
+- **Do not** call **`request.grant()`**, return **`GeolocationPermissionsResponse(allow: true, …)`**, or **`WKPermissionDecision.grant`** when the requesting **origin / URL host** differs from the allowed host.
+- **Do** cancel navigation to other hosts in **`WKNavigationDelegate`** / **`onShouldStartLoadWithRequest`** (still permit `https` on the same host for in-flow redirects).
+- Store the allowed host in one constant (e.g. **`ALLOWED_HOSTED_HOST`**) shared by your WebView screen and permission handlers.
+
+Placeholder pattern (replace with the host Cleared gives you):
+
+```text
+ALLOWED_HOSTED_HOST=verify.example.cleared.id
+INITIAL_URL=https://verify.example.cleared.id/…
+```
 
 ---
 
@@ -421,23 +437,294 @@ Use stable tags in logcat (e.g. **`WEBVIEW_FILE:`**, **`WEBVIEW_JS:`**) to separ
 
 ---
 
-## 8. Flutter vs other stacks (why Kotlin is not the focus here)
+## 8. Swift / Xcode implementation guide
 
-Cleared’s **onboarding** shell and **in-app verification** paths are implemented in **Flutter**. The supported integration is **`webview_flutter`** + **`webview_flutter_android`**, which wraps the same underlying Chromium **`WebChromeClient`** behaviour as Kotlin, but exposes it as **Dart** APIs (`setOnShowFileSelector`, `setGeolocationPermissionsPromptCallbacks`, `onPermissionRequest` on `WebViewController.fromPlatformCreationParams`). **Follow [§7](#7-flutter-implementation-guide)** — that is the canonical recipe aligned with Cleared apps.
+Self-contained **UIKit** recipe using **`WKWebView`**, plus a **SwiftUI** host. Tested mentally against Apple’s WebKit documentation; **not compiled** in CI (no Xcode toolchain on the build host).
 
-If your organisation embeds the same URLs in a **non-Flutter** Android app, you still implement **`onShowFileChooser`**, **`onPermissionRequest`**, geolocation callbacks, and **`file:`/`content:`** URIs against the **Android SDK** directly. That is standard platform documentation (e.g. [WebChromeClient.onShowFileChooser](https://developer.android.com/reference/android/webkit/WebChromeClient#onShowFileChooser(android.webkit.WebView,%20android.webkit.ValueCallback%3Candroid.net.Uri[]%3E,%20android.webkit.WebChromeClient.FileChooserParams)). This guide does **not** duplicate it in Kotlin, to avoid implying Cleared maintains a parallel Kotlin-first path.
+**Minimum platform:** **iOS 15.0+** for **`requestMediaCapturePermissionFor`** (`getUserMedia`); file inputs work on earlier iOS versions when usage strings are present.
+
+### 8.1 Xcode project setup
+
+1. Add a **`WKWebView`** to your scene (UIKit or SwiftUI wrapper below).
+2. Set **Info.plist** usage descriptions ([§5.1](#51-layer-1--os-declaration-android-manifest--ios-infoplist)) — at minimum for identity and address flows:
+
+```xml
+<key>NSCameraUsageDescription</key>
+<string>We use the camera to capture identity documents and selfies for verification.</string>
+<key>NSMicrophoneUsageDescription</key>
+<string>We use the microphone when a verification step records video with audio.</string>
+<key>NSPhotoLibraryUsageDescription</key>
+<string>We use your photo library when you choose an existing document image.</string>
+<key>NSLocationWhenInUseUsageDescription</key>
+<string>We use your location when address verification asks for your current position.</string>
+```
+
+3. Enable **App Transport Security** for **HTTPS** only (default). Load the **`https://`** URL Cleared supplies — do not downgrade to HTTP.
+
+### 8.2 `HostedVerificationWebViewController` (UIKit)
+
+Replace **`ALLOWED_HOSTED_HOST`** and the sample **`initialURL`** with values from your Cleared integration agreement.
+
+```swift
+import UIKit
+import WebKit
+
+/// Hostname only (no scheme), e.g. `verify.example.cleared.id`
+private let allowedHostedHost = "verify.example.cleared.id"
+
+final class HostedVerificationWebViewController: UIViewController {
+    private let initialURL: URL
+    private var webView: WKWebView!
+
+    init(initialURL: URL) {
+        self.initialURL = initialURL
+        super.init(nibName: nil, bundle: nil)
+        guard let host = initialURL.host, host == allowedHostedHost, initialURL.scheme?.lowercased() == "https" else {
+            preconditionFailure("Initial URL must be HTTPS on the Cleared-hosted host")
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        if #available(iOS 10.0, *) {
+            config.mediaTypesRequiringUserActionForPlayback = []
+        }
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        webView.load(URLRequest(url: initialURL))
+    }
+}
+
+extension HostedVerificationWebViewController: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url,
+              url.scheme?.lowercased() == "https",
+              url.host == allowedHostedHost else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+}
+
+extension HostedVerificationWebViewController: WKUIDelegate {
+    @available(iOS 15.0, *)
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        guard origin.host == allowedHostedHost, webView.url?.host == allowedHostedHost else {
+            decisionHandler(.deny)
+            return
+        }
+        decisionHandler(.grant)
+    }
+}
+```
+
+**File input:** On iOS, **`WKWebView`** normally surfaces the system picker / camera for **`<input type="file">`** without **`runOpenPanelWith`** (that delegate API targets macOS). If a step does nothing on tap, confirm Info.plist keys and that the page is on your **allowed host**.
+
+**Geolocation:** With **`NSLocationWhenInUseUsageDescription`** set, WebKit can prompt when the page calls **`navigator.geolocation`**. If users denied location earlier, direct them to **Settings → Your app → Location**.
+
+### 8.3 SwiftUI host
+
+```swift
+import SwiftUI
+import WebKit
+
+struct HostedVerificationWebView: UIViewControllerRepresentable {
+    let initialURL: URL
+
+    func makeUIViewController(context: Context) -> HostedVerificationWebViewController {
+        HostedVerificationWebViewController(initialURL: initialURL)
+    }
+
+    func updateUIViewController(_ uiViewController: HostedVerificationWebViewController, context: Context) {}
+}
+
+struct VerificationScreen: View {
+    var body: some View {
+        HostedVerificationWebView(
+            initialURL: URL(string: "https://verify.example.cleared.id/path-from-cleared")!
+        )
+    }
+}
+```
+
+### 8.5 Optional debugging
+
+Implement **`WKNavigationDelegate.webView(_:didFailProvisionalNavigation:withError:)`** and log **`WKScriptMessageHandler`** console forwarding only in non-production builds. Do not log document paths or capture contents.
+
+### 8.6 Integration checklist
+
+1. Info.plist usage strings for every sensor the hosted flow may use ([§5.1](#51-layer-1--os-declaration-android-manifest--ios-infoplist)).
+2. **`WKNavigationDelegate`** restricts navigation to **HTTPS** on **`allowedHostedHost`** ([§5.5](#55-restrict-grants-to-the-hosted-origin)).
+3. **`requestMediaCapturePermissionFor`** (**iOS 15+**) grants **`getUserMedia`** only for the allowed host ([§5.3](#53-layer-3--webview--engine-second-gate)).
+4. Load the **`https://`** initial URL from Cleared after the **`WKWebView`** is in the hierarchy.
+5. Physical device QA ([§14](#14-qa-checklist)) — the Simulator’s camera and location differ from production hardware.
 
 ---
 
-## 9. iOS notes
+## 9. React Native implementation guide
 
-- **`WKWebView`** usually handles `<input type="file">` without a custom chooser API.
-- **Info.plist usage strings** ([§5.1](#51-layer-1--os-declaration-android-manifest--ios-infoplist)) are mandatory: **`NSCameraUsageDescription`**, **`NSMicrophoneUsageDescription`**, **`NSPhotoLibraryUsageDescription`** (and **`NSPhotoLibraryAddUsageDescription`** if you save back to the library), plus **`NSLocationWhenInUseUsageDescription`** if the hosted page uses geolocation. Without them, the system **never** entitles the app (and thus the WebView) for that sensor.
-- **`webview_flutter_wkwebview`:** optional **`WebKitWebViewControllerCreationParams`** for inline media if your pages need it.
+Uses **`react-native-webview`** [**17.2.0**](https://www.npmjs.com/package/react-native-webview/v/17.2.0) (current npm **latest** at publication). That release targets **React Native 0.80+** with the **New Architecture** enabled and **iOS 15.1+** ([library README](https://github.com/react-native-webview/react-native-webview/blob/master/packages/react-native-webview/README.md)). On older React Native versions, pin a **`react-native-webview`** major that matches your app and re-check props against that version’s **`WebViewTypes`**.
+
+Props and behaviour below were verified against the **17.2.0** npm package (`lib/WebViewTypes.d.ts`, `android/.../RNCWebChromeClient.java`, `android/.../RNCWebViewModule.java`).
+
+### 9.1 Dependencies
+
+```bash
+npm install react-native-webview@17.2.0
+# or: yarn add react-native-webview@17.2.0
+```
+
+Rebuild the native app after install (`npx pod-install` on iOS).
+
+**Expo:** run **`npx expo install react-native-webview`** so the SDK pins a compatible version. Declare iOS usage strings and Android permissions in **`app.json` / `app.config.js`** (same keys as [§5.1](#51-layer-1--os-declaration-android-manifest--ios-infoplist) and [§6](#6-android-manifest-and-package-visibility)) — Expo does not add camera / location / microphone text for you. Config plugins from third parties are only needed if you extend the default WebView native module.
+
+### 9.2 What the library handles vs what you configure
+
+| Capability | Android (`react-native-webview` 17.2.0) | iOS (`react-native-webview` 17.2.0) | Your app must still |
+|------------|----------------------------------------|-------------------------------------|---------------------|
+| **`<input type="file">`**, capture, images / video / PDF | **`onShowFileChooser`** → **`RNCWebViewModule.startPhotoPickerIntent`** (camera permission request, **`content:`** / **`FileProvider`** URIs) | **WKWebView** system UI | Manifest **[§6](#6-android-manifest-and-package-visibility)**, **`<queries>`**, Info.plist usage strings |
+| **`getUserMedia`** | **`onPermissionRequest`** → runtime **CAMERA** / **RECORD_AUDIO** | **`mediaCapturePermissionGrantType`** (**iOS 15+**, default **`prompt`**) | OS declarations; on iOS prefer **`grantIfSameHostElsePrompt`** or **`grantIfSameHostElseDeny`** plus allowed-host checks in navigation |
+| **`navigator.geolocation`** | **`onGeolocationPermissionsShowPrompt`**; requires **`geolocationEnabled={true}`** (default **`false`**) | WebKit + **`NSLocationWhenInUseUsageDescription`** | Android location permissions; user grant on both platforms |
+| Inline media playback | N/A | **`allowsInlineMediaPlayback`**, **`mediaPlaybackRequiresUserAction={false}`** when pages embed preview video | — |
+| Custom file-chooser replacement | No documented public prop | — | Fork / **`nativeConfig`** only if default picker fails your MIME mix |
+
+The library does **not** expose Flutter-style **`setOnShowFileSelector`**; on Android you rely on its built-in chooser unless you ship a custom native WebView.
+
+### 9.3 Example screen (TypeScript)
+
+Replace **`ALLOWED_HOSTED_HOST`** and the sample URI with Cleared-provided values. Props match **`react-native-webview@17.2.0`** type definitions; verified with TypeScript against those definitions (stubbed React Native types).
+
+```tsx
+import React, { useCallback, useMemo, useRef } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+const ALLOWED_HOSTED_HOST = 'verify.example.cleared.id';
+
+type Props = { uri: string };
+
+export function HostedVerificationWebView({ uri }: Props) {
+  const webViewRef = useRef<WebView>(null);
+
+  const source = useMemo(() => {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== ALLOWED_HOSTED_HOST) {
+      throw new Error('URI must be HTTPS on the Cleared-hosted host');
+    }
+    return { uri: parsed.toString() };
+  }, [uri]);
+
+  const onShouldStartLoadWithRequest = useCallback((request: { url: string }) => {
+    try {
+      const next = new URL(request.url);
+      return next.protocol === 'https:' && next.hostname === ALLOWED_HOSTED_HOST;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  return (
+    <View style={styles.flex}>
+      <WebView
+        ref={webViewRef}
+        source={source}
+        originWhitelist={['https://*']}
+        javaScriptEnabled
+        domStorageEnabled
+        allowsInlineMediaPlayback
+        mediaPlaybackRequiresUserAction={false}
+        geolocationEnabled={Platform.OS === 'android'}
+        mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
+        onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
+        onMessage={(_event: WebViewMessageEvent) => {
+          /* noop — required if you add injectedJavaScript later */
+        }}
+        onError={(event) => {
+          console.warn('WebView error', event.nativeEvent);
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({ flex: { flex: 1 } });
+```
+
+Mount **`HostedVerificationWebView`** only after any native permission education UI you use; the library requests **CAMERA** / **MIC** / **location** when the page needs them.
+
+### 9.4 Android manifest
+
+Use the same **[§6](#6-android-manifest-and-package-visibility)** manifest block as Flutter. React Native merges permissions from **`android/app/src/main/AndroidManifest.xml`** (or Expo **`android.permissions`**).
+
+### 9.5 Optional debugging
+
+- **Android:** enable **`webviewDebuggingEnabled={true}`** in debug builds ([`Reference.md`](https://github.com/react-native-webview/react-native-webview/blob/master/packages/react-native-webview/docs/Reference.md#webviewdebuggingenabled)) and attach Chrome **remote debugging** to inspect console errors.
+- **iOS:** Safari **Develop** menu → simulator / device → WKWebView.
+
+### 9.6 Integration checklist
+
+1. Pin **`react-native-webview@17.2.0`** (or Expo’s compatible build) and rebuild native projects.
+2. **Android:** manifest + **`<queries>`**; **`geolocationEnabled={true}`** when address flows use geolocation.
+3. **iOS:** Info.plist usage strings; **`mediaCapturePermissionGrantType`** aligned with [§5.5](#55-restrict-grants-to-the-hosted-origin).
+4. **`onShouldStartLoadWithRequest`** / **`originWhitelist`** restrict navigation to the Cleared host.
+5. **HTTPS** `source.uri` only; set **`userAgent`** if Cleared requires a custom agent string.
+6. Physical-device QA ([§14](#14-qa-checklist)).
 
 ---
 
-## 10. Hosted page behaviour (summary)
+## 10. Integration paths across stacks
+
+| Stack | Guide | When to use |
+|-------|--------|-------------|
+| **Flutter** | [§7](#7-flutter-implementation-guide) | **`webview_flutter`** + **`webview_flutter_android`** — explicit **`setOnShowFileSelector`**, geolocation callbacks, and **`onPermissionRequest`**. |
+| **Swift / Xcode** | [§8](#8-swift--xcode-implementation-guide) | Native iOS apps using **`WKWebView`** (UIKit or SwiftUI). |
+| **React Native** | [§9](#9-react-native-implementation-guide) | Cross-platform apps using **`react-native-webview`** — Android chooser and permission bridges are largely built in. |
+
+Cleared’s own mobile shells may use **Flutter**, but the same **Cleared-hosted HTTPS URLs** and WebView contracts apply to **Swift** and **React Native** integrations.
+
+**Plain Android (Kotlin / Java)** without these wrappers: implement **`WebChromeClient.onShowFileChooser`**, **`onPermissionRequest`**, geolocation prompts, and valid **`file:` / `content:`** URIs per [§2](#2-background-android-webview-and-file-uploads)–[§4](#4-the-file-uri-contract-critical). See [Android `WebChromeClient` documentation](https://developer.android.com/reference/android/webkit/WebChromeClient#onShowFileChooser(android.webkit.WebView,%20android.webkit.ValueCallback%3Candroid.net.Uri[]%3E,%20android.webkit.WebChromeClient.FileChooserParams)).
+
+---
+
+## 11. iOS notes
+
+Applies to **Swift [§8](#8-swift--xcode-implementation-guide)**, **Flutter** via **`webview_flutter_wkwebview`**, and **React Native** on iOS.
+
+- **`WKWebView`** usually handles **`<input type="file">`** without a custom chooser bridge; usage descriptions are still mandatory.
+- **Info.plist** ([§5.1](#51-layer-1--os-declaration-android-manifest--ios-infoplist)): **`NSCameraUsageDescription`**, **`NSMicrophoneUsageDescription`**, **`NSPhotoLibraryUsageDescription`**, **`NSPhotoLibraryAddUsageDescription`** when saving to the library, **`NSLocationWhenInUseUsageDescription`** for address geolocation.
+- **`getUserMedia`:** implement **`requestMediaCapturePermissionFor`** in native Swift, or set **`mediaCapturePermissionGrantType`** in React Native (**iOS 15+**). Restrict grants to the allowed hosted host ([§5.5](#55-restrict-grants-to-the-hosted-origin)).
+- **Flutter:** optional **`WebKitWebViewControllerCreationParams`** — **`allowsInlineMediaPlayback: true`**, **`mediaTypesRequiringUserAction: const <PlaybackMediaTypes>{}`** (see [§7.2](#72-create-the-webviewcontroller-permissions--android-file-selector)).
+- **React Native:** **`allowsInlineMediaPlayback`**, **`mediaPlaybackRequiresUserAction={false}`** for in-page previews ([§9.3](#93-example-screen-typescript)).
+
+---
+
+## 12. Hosted page behaviour (summary)
 
 Typical identity flows in a WebView:
 
@@ -447,49 +734,61 @@ Typical identity flows in a WebView:
 
 **Address verification (same WebView host):**
 
-- **`navigator.geolocation`** — On **Android**, register **`setGeolocationPermissionsPromptCallbacks`**, request **location** runtime permission, then return **`GeolocationPermissionsResponse(allow: true, …)`**. Declare **`ACCESS_FINE_LOCATION`** / **`ACCESS_COARSE_LOCATION`** in the manifest. On **iOS**, add **`NSLocationWhenInUseUsageDescription`**.
+- **`navigator.geolocation`** — **Android:** **Flutter:** **`setGeolocationPermissionsPromptCallbacks`**; **React Native:** **`geolocationEnabled={true}`** (library geolocation prompt); **Kotlin:** **`WebChromeClient.onGeolocationPermissionsShowPrompt`**. Declare **`ACCESS_FINE_LOCATION`** / **`ACCESS_COARSE_LOCATION`** and grant runtime location only for your **allowed hosted origin** ([§5.5](#55-restrict-grants-to-the-hosted-origin)). **iOS (Swift / Flutter / React Native):** **`NSLocationWhenInUseUsageDescription`** and user grant via system settings.
 - **Cleared-hosted pages** call **`getCurrentPosition`** with **moderate** options (not **high accuracy** with a **short timeout**): embedded **WebView** often needs longer to obtain a fix than **Chrome** on the same device, and the same error UI is shown for **timeout** and **permission denied**. If you fork the hosted UI, keep the same pattern for WebView parity.
-- **Android WebView:** call **`AndroidWebViewController.setGeolocationEnabled(true)`** explicitly when configuring the controller (default is usually true; setting it avoids edge cases on some devices).
-- **Proof-of-address file** — Prefer an explicit **`accept`** that includes **PDF** (e.g. `image/*` and `application/pdf`) so native pickers can match the page; if **`accept` is empty**, use **`FileType.any`** (or equivalent) for the file chooser so PDFs are not excluded.
+- **Android WebView (Flutter):** call **`AndroidWebViewController.setGeolocationEnabled(true)`** when configuring the controller.
+- **Proof-of-address file** — Prefer an explicit **`accept`** that includes **PDF** (e.g. `image/*` and `application/pdf`). **Flutter:** empty **`accept`** → **`FileType.any`** in **`setOnShowFileSelector`**. **React Native:** rely on the built-in chooser’s MIME handling; if PDFs are excluded, confirm **`accept`** on the hosted page rather than inventing a custom bridge unless necessary.
 
 Coordinate **environment URLs** (e.g. QA vs production) with Cleared as part of your rollout.
 
 ---
 
-## 11. Troubleshooting
+## 13. Troubleshooting
 
 | Symptom | Likely cause | Action |
 |--------|----------------|--------|
-| Tap upload / take photo, nothing happens | No `onShowFileChooser` / `setOnShowFileSelector` | Implement the bridge ([§3](#3-android-required-native-behaviour)) |
-| Logcat: `invalid Uri` + raw `/data/...` path | Path returned without `file:` / `content:` | Apply URI normalisation ([§4](#4-the-file-uri-contract-critical)) |
-| Camera opens, then page unchanged | URI issue or JS error | Fix URI; inspect WebView console |
-| Camera never opens | Permission or intent resolution | Runtime + manifest permissions; `<queries>` |
+| Tap upload / take photo, nothing happens (Android) | Missing file chooser bridge | **Flutter:** **`setOnShowFileSelector`** ([§7](#7-flutter-implementation-guide)); **React Native:** ensure **`react-native-webview`** native module is linked and activity is not null; **Kotlin:** **`onShowFileChooser`** ([§3](#3-android-required-native-behaviour)) |
+| Tap upload, nothing happens (iOS) | Missing Info.plist usage strings | Add camera / photo keys ([§5.1](#51-layer-1--os-declaration-android-manifest--ios-infoplist), [§11](#11-ios-notes)) |
+| Logcat: `invalid Uri` + raw `/data/...` path | Path returned without `file:` / `content:` | **Flutter:** URI normalisation ([§4](#4-the-file-uri-contract-critical), [§7.3](#73-normalise-paths-to-file--content-uris-required-on-android)); **React Native:** rare with stock module — check custom native overrides |
+| Camera opens, then page unchanged | URI issue or JS error | Fix URI (Flutter); inspect WebView console ([§9.5](#95-optional-debugging)) |
+| Camera never opens | Permission or intent resolution | Runtime + manifest permissions; `<queries>` ([§6](#6-android-manifest-and-package-visibility)) |
 | Gallery empty / cannot pick | Media permissions on API 33+ | `READ_MEDIA_*` |
-| Black in-page preview but file path works | `getUserMedia` not granted | `onPermissionRequest` + HTTPS |
-| “Could not get your location” in WebView; Chrome OK | **Timeout** (`enableHighAccuracy` + short `timeout`), or **OS location** denied for **your app** (not Chrome), or missing **WebView geolocation callback** | Match Cleared-hosted **`getCurrentPosition`** options; grant **Location** to the host app in system settings; implement **`setGeolocationPermissionsPromptCallbacks`** + **`setGeolocationEnabled(true)`** ([§7](#7-flutter-implementation-guide), [§10](#10-hosted-page-behaviour-summary)) |
+| Black in-page preview but file upload works | `getUserMedia` not granted at Layer 3 | **Flutter:** **`onPermissionRequest`**; **Swift:** **`requestMediaCapturePermissionFor`**; **React Native:** **`mediaCapturePermissionGrantType`**; all over **HTTPS** ([§5.3](#53-layer-3--webview--engine-second-gate)) |
+| Repeated iOS camera/mic prompts | Default **`prompt`** grant type | **React Native:** set **`mediaCapturePermissionGrantType`**; **Swift:** grant only for allowed host ([§5.5](#55-restrict-grants-to-the-hosted-origin)) |
+| “Could not get your location” in WebView; Chrome OK | Timeout, OS location denied for **your app**, or missing Android geolocation enablement | **Flutter:** **`setGeolocationPermissionsPromptCallbacks`** + **`setGeolocationEnabled(true)`**; **React Native:** **`geolocationEnabled={true}`**; grant **Location** in system settings ([§12](#12-hosted-page-behaviour-summary)) |
 
 ---
 
-## 12. QA checklist
+## 14. QA checklist
 
-Test on a **physical Android device** (WebView differs from Chrome).
+Test on **physical devices** (WebView behaviour differs from desktop Chrome and from emulators).
+
+**Android (Flutter [§7](#7-flutter-implementation-guide), React Native [§9](#9-react-native-implementation-guide))**
 
 - [ ] **ID front / back (image):** Camera and gallery paths both advance the step.
 - [ ] **Selfie (image, often front camera):** Capture completes and the step advances.
 - [ ] **Video step (if the flow includes it):** Record or pick video; page validation (e.g. length) passes.
 - [ ] **Cancel picker:** No crash; user can retry.
 - [ ] **Deny camera permission:** Your app shows a clear message or retry path.
-- [ ] **Cold start:** No race where **`loadRequest`** runs before the platform **`WebView`** exists (Flutter: post-frame after **`setState`** with controller).
-- [ ] **Address “Get location”:** Completes in embedded WebView (not only in Chrome); user has granted **Location** to **your** app when the system prompt appears.
+- [ ] **Cold start (Flutter):** No race where **`loadRequest`** runs before the platform **`WebView`** exists (post-frame after **`setState`** with controller).
+- [ ] **Address “Get location”:** Completes in embedded WebView; user granted **Location** to **your** app.
+
+**iOS (Swift [§8](#8-swift--xcode-implementation-guide), Flutter, React Native)**
+
+- [ ] **ID / selfie file steps:** Camera and library paths advance the step.
+- [ ] **In-page camera preview (`getUserMedia`):** Preview is not black after granting permission.
+- [ ] **Address geolocation:** **`NSLocationWhenInUseUsageDescription`** present; step completes on device.
+- [ ] **Navigation lock:** Tapping in-flow links stays on the **allowed hosted host**.
 
 ---
 
-## 13. Security and privacy notes
+## 15. Security and privacy notes
 
 - Load hosted pages over **HTTPS** (`getUserMedia` and modern file APIs expect a secure context).
+- Restrict WebView **navigation** and **permission grants** to the **hosted origin** Cleared assigns ([§5.5](#55-restrict-grants-to-the-hosted-origin)); do not grant camera, microphone, or location to third-party hosts loaded by mistake.
 - Avoid logging **full paths** or **PII** in production; use redacted diagnostics.
 - Define retention and deletion for any cached media under your agreements.
-- Prefer **`FileProvider`** with **`exported="false"`** when sharing **`content://`** URIs into WebView on strict devices.
+- Prefer **`FileProvider`** with **`exported="false"`** when sharing **`content://`** URIs into WebView on strict Android devices.
 
 ---
 
@@ -506,7 +805,8 @@ For **session APIs**, **authentication headers**, **allowed origins**, or **host
 | 1.0 | 2026-04-27 | First published implementation guide |
 | 1.1 | 2026-04-27 | Flutter + Kotlin snippets |
 | 1.2 | 2026-04-27 | Clarified client integration tone; retitled sections |
-| 1.3 | 2026-04-27 | Address verification: geolocation + PDF / empty-`accept` file picker notes ([§10](#10-hosted-page-behaviour-summary)) |
-| 1.4 | 2026-04-27 | Flutter-first guide: removed Kotlin sample block; §8 explains stack choice |
+| 1.3 | 2026-04-27 | Address verification: geolocation + PDF / empty-`accept` file picker notes ([§12](#12-hosted-page-behaviour-summary)) |
+| 1.4 | 2026-04-27 | Flutter-first guide: removed Kotlin sample block; stack choice section (now [§10](#10-integration-paths-across-stacks)) |
 | 1.5 | 2026-04-27 | §5 expanded: manifest, runtime, and WebView permission bridges (“entitling” the WebView) |
-| 1.6 | 2026-04-27 | WebView geolocation: **`setGeolocationEnabled(true)`**, hosted **`getCurrentPosition`** tuning vs Chrome, troubleshooting + QA ([§7.6](#76-integration-checklist), [§10](#10-hosted-page-behaviour-summary), [§11](#11-troubleshooting), [§12](#12-qa-checklist)) |
+| 1.6 | 2026-04-27 | WebView geolocation: **`setGeolocationEnabled(true)`**, hosted **`getCurrentPosition`** tuning vs Chrome, troubleshooting + QA |
+| 1.7 | 2026-12-29 | Swift (**WKWebView**) and React Native (**`react-native-webview` 17.2.0**) guides; §5.5 hosted-origin allow-list; cross-stack troubleshooting, QA, and security ([§8](#8-swift--xcode-implementation-guide), [§9](#9-react-native-implementation-guide), [§10](#10-integration-paths-across-stacks)) |
